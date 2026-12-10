@@ -16,6 +16,7 @@ dilution must land exactly on 20% extrait strength.
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -70,6 +71,36 @@ def fail(message: str) -> "NoReturn":
     raise SystemExit(1)
 
 
+def validate_formula_matches_text(text: str) -> None:
+    """Cross-check the recipe prose against the DROPS table it must encode.
+
+    The numbers in the text and the numbers in the formula are two copies
+    of the same recipe: if a later edit changes one and not the other, the
+    entry would tell the reader a different blend than the program checked.
+    Each material's drop count must appear next to its name in the text,
+    either as "<name> <n>" or as "<n> drops <name>" (the saffron bloom is
+    written the second way), and the dilution the text promises must be
+    the one the formula computes.
+    """
+    lowered = text.lower()
+    for name, drops in DROPS.items():
+        pattern = (
+            rf"{re.escape(name)}\s+{drops}\b"
+            rf"|\b{drops}\s+drops?\s+{re.escape(name)}"
+        )
+        if not re.search(pattern, lowered):
+            fail(
+                f"recipe text does not state {drops} drops for {name!r} "
+                "as the formula requires"
+            )
+    # The text must promise the same final volume and strength the
+    # formula computes, not just any dilution.
+    if f"to {FINAL_VOLUME_ML} ml" not in lowered:
+        fail(f"recipe text does not dilute to {FINAL_VOLUME_ML} ml")
+    if "20% extrait" not in lowered:
+        fail("recipe text does not state the 20% extrait strength")
+
+
 def validate_entry(text: str) -> None:
     """Check the entry the same way the sealed gate does, plus the recipe."""
     if text.strip() == "":
@@ -90,6 +121,7 @@ def validate_entry(text: str) -> None:
         fail(f"dilution must be 20% extrait, got {strength:.1%}")
     if "Macerate 4 weeks" not in text:
         fail("entry is missing its maceration time")
+    validate_formula_matches_text(text)
 
 
 def output_dir() -> Path:
@@ -106,10 +138,24 @@ def main() -> None:
     out_path = out_dir / "entry.txt"
     out_path.write_text(ENTRY, encoding="utf-8")
 
-    # Read the file back and confirm what landed on disk is byte-identical
-    # to the validated text: a truncated or mangled write must fail loudly
-    # here instead of reaching the grader as a wrong entry.
-    written = out_path.read_text(encoding="utf-8")
+    # Read the file back as raw bytes and confirm what landed on disk is
+    # byte-identical to the validated text: a truncated write, a stray
+    # trailing newline, or a non-UTF-8 byte must fail loudly here instead
+    # of reaching the grader as a wrong entry. Comparing text alone would
+    # miss a byte-level difference (for example a different encoding of
+    # the same characters), so check the exact bytes and the byte length.
+    raw = out_path.read_bytes()
+    expected = ENTRY.encode("utf-8")
+    if raw != expected:
+        fail(
+            "entry.txt on disk is not byte-identical to the validated "
+            f"recipe (wrote {len(expected)} bytes, read back {len(raw)} "
+            "bytes)"
+        )
+    # The gate counts characters, so decode strictly: any byte that is
+    # not valid UTF-8, or any trailing whitespace the recipe does not
+    # have, fails here rather than at grading time.
+    written = raw.decode("utf-8")
     if written != ENTRY:
         fail(
             "entry.txt on disk does not match the validated recipe "
